@@ -1,6 +1,10 @@
+use std::sync::Arc;
+
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{Path, Request, State},
+    http::{header, StatusCode},
+    middleware::{self, Next},
+    response::Response,
     routing::{get, patch},
     Json, Router,
 };
@@ -55,6 +59,89 @@ fn db_err(e: sqlx::Error) -> ApiError {
 
 // id 在資料庫是整數,對外顯示成 MT-xxxx
 const SELECT_COLS: &str = "'MT-' || id AS id, title, location, asset, priority, status, owner, description";
+
+struct Auth {
+    http: reqwest::Client,
+    url: String,
+    publishable_key: String,
+    allowed_emails: Vec<String>,
+}
+
+impl Auth {
+    fn from_env() -> Self {
+        let var = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| panic!("請設定環境變數 {name}(見 README.md)"))
+        };
+        Auth {
+            http: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(10))
+                .build()
+                .expect("無法建立 HTTP 用戶端"),
+            url: var("SUPABASE_URL").trim_end_matches('/').to_string(),
+            // 只能放 publishable / anon 金鑰,這個值會傳給瀏覽器
+            publishable_key: var("SUPABASE_PUBLISHABLE_KEY"),
+            allowed_emails: var("ALLOWED_EMAILS")
+                .split(',')
+                .map(|e| e.trim().to_lowercase())
+                .filter(|e| !e.is_empty())
+                .collect(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct SupabaseUser {
+    email: Option<String>,
+}
+
+// 保護工單 API:向 Supabase 確認權杖有效,再比對允許名單
+async fn require_user(
+    State(auth): State<Arc<Auth>>,
+    req: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    let fail = |code: StatusCode, msg: &str| (code, Json(json!({ "error": msg })));
+    let token = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or_else(|| fail(StatusCode::UNAUTHORIZED, "請先登入"))?;
+
+    let res = auth
+        .http
+        .get(format!("{}/auth/v1/user", auth.url))
+        .header("apikey", &auth.publishable_key)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| {
+            eprintln!("無法連線到 Supabase:{e}");
+            fail(StatusCode::BAD_GATEWAY, "無法連線到驗證服務")
+        })?;
+
+    if res.status().is_server_error() {
+        return Err(fail(StatusCode::BAD_GATEWAY, "驗證服務暫時異常"));
+    }
+    if !res.status().is_success() {
+        return Err(fail(StatusCode::UNAUTHORIZED, "登入已失效,請重新登入"));
+    }
+
+    let user: SupabaseUser = res.json().await.map_err(|e| {
+        eprintln!("Supabase 回應格式錯誤:{e}");
+        fail(StatusCode::BAD_GATEWAY, "驗證服務回應異常")
+    })?;
+    let email = user.email.unwrap_or_default().to_lowercase();
+    if !auth.allowed_emails.contains(&email) {
+        return Err(fail(StatusCode::FORBIDDEN, "這個帳號沒有使用權限"));
+    }
+
+    Ok(next.run(req).await)
+}
 
 async fn list_tickets(State(db): State<SqlitePool>) -> Result<Json<Vec<Ticket>>, ApiError> {
     sqlx::query_as::<_, Ticket>(&format!("SELECT {SELECT_COLS} FROM tickets ORDER BY id DESC"))
@@ -166,6 +253,12 @@ async fn init_db(db: &SqlitePool) -> Result<(), sqlx::Error> {
 
 #[tokio::main]
 async fn main() {
+    let auth = Arc::new(Auth::from_env());
+    let public_config = json!({
+        "supabaseUrl": auth.url,
+        "supabaseKey": auth.publishable_key,
+    });
+
     let db = SqlitePoolOptions::new()
         .max_connections(5)
         .connect("sqlite://maintenance.db?mode=rwc")
@@ -176,14 +269,18 @@ async fn main() {
     // 只開放三個前端檔案,不會暴露 server/ 內的原始碼與資料庫。
     // 前端目錄預設為上一層(從 server/ 執行時),可用 FRONTEND_DIR 覆寫。
     let dir = std::env::var("FRONTEND_DIR").unwrap_or_else(|_| "..".to_string());
-    let app = Router::new()
+    let api = Router::new()
         .route("/api/tickets", get(list_tickets).post(create_ticket))
         .route("/api/tickets/{code}", patch(update_status))
+        .route_layer(middleware::from_fn_with_state(auth, require_user))
+        .with_state(db);
+    let app = Router::new()
+        .route("/api/config", get(move || async move { Json(public_config) }))
+        .merge(api)
         .route_service("/", ServeFile::new(format!("{dir}/index.html")))
         .route_service("/index.html", ServeFile::new(format!("{dir}/index.html")))
         .route_service("/styles.css", ServeFile::new(format!("{dir}/styles.css")))
-        .route_service("/script.js", ServeFile::new(format!("{dir}/script.js")))
-        .with_state(db);
+        .route_service("/script.js", ServeFile::new(format!("{dir}/script.js")));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3200").await.unwrap();
     println!("維修系統啟動:http://127.0.0.1:3200");

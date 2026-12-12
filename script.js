@@ -24,6 +24,24 @@ const healthRate = document.querySelector("#health-rate");
 const ticketForm = document.querySelector("#ticket-form");
 
 let tickets = [];
+let sb; // Supabase 用戶端
+
+// 呼叫後端時帶上登入權杖;過期的權杖由 getSession 自動更新
+const apiFetch = async (url, options = {}) => {
+  const { data } = await sb.auth.getSession();
+  const res = await fetch(url, {
+    ...options,
+    headers: { ...options.headers, Authorization: `Bearer ${data.session?.access_token ?? ""}` }
+  });
+  if (res.status === 401 || res.status === 403) {
+    const err = await res.json().catch(() => ({}));
+    const message = err.error || "請重新登入";
+    await sb.auth.signOut({ scope: "local" });
+    document.querySelector("#login-error").textContent = message;
+    throw new Error(message);
+  }
+  return res;
+};
 
 // 工單資料來自後端,內容可能由其他人輸入,顯示前一律跳脫
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({
@@ -31,7 +49,7 @@ const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({
 }[c]));
 
 const loadTickets = async () => {
-  const res = await fetch(API_URL);
+  const res = await apiFetch(API_URL);
   if (!res.ok) throw new Error(`讀取工單失敗 (${res.status})`);
   return res.json();
 };
@@ -127,7 +145,7 @@ ticketForm.addEventListener("submit", async (event) => {
   submitButton.disabled = true;
 
   try {
-    const res = await fetch(API_URL, {
+    const res = await apiFetch(API_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
@@ -157,7 +175,7 @@ ticketTable.addEventListener("change", async (event) => {
 
   select.disabled = true;
   try {
-    const res = await fetch(`${API_URL}/${encodeURIComponent(ticket.id)}`, {
+    const res = await apiFetch(`${API_URL}/${encodeURIComponent(ticket.id)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: select.value })
@@ -190,10 +208,59 @@ renderAssets();
 renderSchedule();
 updateStats();
 
-loadTickets()
-  .then((data) => {
-    tickets = data;
-    renderTickets();
-    updateStats();
-  })
-  .catch((error) => showLoadError(`${error.message}。請確認後端伺服器已啟動。`));
+const loginForm = document.querySelector("#login-form");
+const loginError = document.querySelector("#login-error");
+const loginButton = loginForm.querySelector("[type=submit]");
+let currentUserId = null;
+
+const showSession = (session) => {
+  document.querySelector("#login-screen").hidden = Boolean(session);
+  document.querySelector("#app-shell").hidden = !session;
+  document.querySelector("#user-email").textContent = session?.user.email ?? "";
+
+  const userId = session?.user.id ?? null;
+  if (userId === currentUserId) return; // 更新權杖時不必重新載入
+  currentUserId = userId;
+  tickets = [];
+  renderTickets();
+  updateStats();
+  if (!session) return;
+
+  loadTickets()
+    .then((data) => {
+      tickets = data;
+      renderTickets();
+      updateStats();
+    })
+    .catch((error) => showLoadError(error.message));
+};
+
+loginForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  loginError.textContent = "";
+  loginButton.disabled = true;
+  const { error } = await sb.auth.signInWithPassword({
+    email: document.querySelector("#login-email").value.trim(),
+    password: document.querySelector("#login-password").value
+  });
+  if (error) loginError.textContent = `登入失敗:${error.message}`;
+  else loginForm.reset();
+  loginButton.disabled = false;
+});
+
+document.querySelector("#logout-button").addEventListener("click", () => {
+  sb.auth.signOut({ scope: "local" });
+});
+
+const initAuth = async () => {
+  if (!window.supabase) throw new Error("無法載入 Supabase 程式庫,請檢查網路");
+  const res = await fetch("/api/config");
+  if (!res.ok) throw new Error("讀取設定失敗,請確認後端伺服器已啟動");
+  const config = await res.json();
+  sb = window.supabase.createClient(config.supabaseUrl, config.supabaseKey);
+  // callback 內不可直接呼叫其他 auth 方法,延後一輪執行
+  sb.auth.onAuthStateChange((_event, session) => setTimeout(() => showSession(session), 0));
+  loginButton.disabled = false;
+};
+
+initAuth().catch((error) => { loginError.textContent = error.message; });

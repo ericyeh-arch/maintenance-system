@@ -7,7 +7,23 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <div class="app-shell">
+  <main class="login-screen" id="login-screen">
+    <form class="login-card" id="login-form">
+      <h1>維修系統</h1>
+      <label>
+        Email
+        <input type="email" id="login-email" autocomplete="username" required>
+      </label>
+      <label>
+        密碼
+        <input type="password" id="login-password" autocomplete="current-password" required>
+      </label>
+      <p class="login-error" id="login-error" role="alert"></p>
+      <button class="primary-button" type="submit" disabled>登入</button>
+    </form>
+  </main>
+
+  <div class="app-shell" id="app-shell" hidden>
     <aside class="sidebar">
       <div class="brand">
         <div class="brand-mark">MS</div>
@@ -29,6 +45,10 @@
           <li>追蹤 SLA 狀態</li>
           <li>保留維修紀錄</li>
         </ul>
+      </section>
+      <section class="sidebar-card">
+        <p id="user-email"></p>
+        <button class="secondary-button" type="button" id="logout-button">登出</button>
       </section>
     </aside>
 
@@ -163,6 +183,7 @@
     </main>
   </div>
 
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="script.js"></script>
 </body>
 </html>
