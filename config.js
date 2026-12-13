@@ -2,5 +2,5 @@
 // 絕對不要填 secret 或 service_role 金鑰。
 window.APP_CONFIG = {
   supabaseUrl: "https://yhdqsqnbjqznrjcpoeei.supabase.co",
-  supabaseKey: "" // 貼上 publishable key (sb_publishable_...)
+  supabaseKey: "sb_publishable_rVeSI1olnmwCet3IIwgMOg_NInzHB0l"
 };
