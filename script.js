@@ -1,4 +1,4 @@
-const API_URL = "/api/tickets";
+const COLUMNS = "id, title, location, asset, priority, status, owner, description";
 const STATUSES = ["待派工", "處理中", "已完成"];
 
 const assets = [
@@ -26,32 +26,18 @@ const ticketForm = document.querySelector("#ticket-form");
 let tickets = [];
 let sb; // Supabase 用戶端
 
-// 呼叫後端時帶上登入權杖;過期的權杖由 getSession 自動更新
-const apiFetch = async (url, options = {}) => {
-  const { data } = await sb.auth.getSession();
-  const res = await fetch(url, {
-    ...options,
-    headers: { ...options.headers, Authorization: `Bearer ${data.session?.access_token ?? ""}` }
-  });
-  if (res.status === 401 || res.status === 403) {
-    const err = await res.json().catch(() => ({}));
-    const message = err.error || "請重新登入";
-    await sb.auth.signOut({ scope: "local" });
-    document.querySelector("#login-error").textContent = message;
-    throw new Error(message);
-  }
-  return res;
-};
-
-// 工單資料來自後端,內容可能由其他人輸入,顯示前一律跳脫
+// 工單內容可能由其他人輸入,顯示前一律跳脫
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
 }[c]));
 
+// 資料庫的 id 是整數,畫面顯示成 MT-xxxx
+const toTicket = (row) => ({ ...row, id: `MT-${row.id}` });
+
 const loadTickets = async () => {
-  const res = await apiFetch(API_URL);
-  if (!res.ok) throw new Error(`讀取工單失敗 (${res.status})`);
-  return res.json();
+  const { data, error } = await sb.from("mt_tickets").select(COLUMNS).order("id", { ascending: false });
+  if (error) throw new Error(`讀取工單失敗:${error.message}`);
+  return data.map(toTicket);
 };
 
 const showLoadError = (message) => {
@@ -145,16 +131,11 @@ ticketForm.addEventListener("submit", async (event) => {
   submitButton.disabled = true;
 
   try {
-    const res = await apiFetch(API_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || `送出失敗 (${res.status})`);
-    }
-    tickets.unshift(await res.json());
+    if (!payload.title || !payload.location) throw new Error("主旨與地點為必填");
+    if (!payload.description) delete payload.description; // 使用資料庫預設文字
+    const { data, error } = await sb.from("mt_tickets").insert(payload).select(COLUMNS).single();
+    if (error) throw new Error(`送出失敗:${error.message}`);
+    tickets.unshift(toTicket(data));
     renderTickets();
     updateStats();
     ticketForm.reset();
@@ -174,20 +155,14 @@ ticketTable.addEventListener("change", async (event) => {
   if (!ticket) return;
 
   select.disabled = true;
-  try {
-    const res = await apiFetch(`${API_URL}/${encodeURIComponent(ticket.id)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: select.value })
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || `更新失敗 (${res.status})`);
-    }
-    Object.assign(ticket, await res.json());
-  } catch (error) {
-    alert(error.message);
-  }
+  const { data, error } = await sb
+    .from("mt_tickets")
+    .update({ status: select.value })
+    .eq("id", Number(ticket.id.slice(3)))
+    .select(COLUMNS)
+    .single();
+  if (error) alert(`更新失敗:${error.message}`);
+  else Object.assign(ticket, toTicket(data));
   // 成功就顯示新狀態,失敗則還原成原本的狀態
   renderTickets();
   updateStats();
@@ -213,7 +188,16 @@ const loginError = document.querySelector("#login-error");
 const loginButton = loginForm.querySelector("[type=submit]");
 let currentUserId = null;
 
-const showSession = (session) => {
+const showSession = async (session) => {
+  if (session) {
+    // 名單外的帳號讀不到任何資料,這裡只是給出清楚的訊息並登出
+    const { data: allowed, error } = await sb.rpc("mt_is_allowed");
+    if (error || !allowed) {
+      loginError.textContent = error ? `無法確認權限:${error.message}` : "這個帳號沒有使用權限";
+      await sb.auth.signOut({ scope: "local" });
+      return;
+    }
+  }
   document.querySelector("#login-screen").hidden = Boolean(session);
   document.querySelector("#app-shell").hidden = !session;
   document.querySelector("#user-email").textContent = session?.user.email ?? "";
@@ -254,9 +238,8 @@ document.querySelector("#logout-button").addEventListener("click", () => {
 
 const initAuth = async () => {
   if (!window.supabase) throw new Error("無法載入 Supabase 程式庫,請檢查網路");
-  const res = await fetch("/api/config");
-  if (!res.ok) throw new Error("讀取設定失敗,請確認後端伺服器已啟動");
-  const config = await res.json();
+  const config = window.APP_CONFIG;
+  if (!config?.supabaseUrl || !config?.supabaseKey) throw new Error("尚未設定 config.js 的 Supabase 金鑰");
   sb = window.supabase.createClient(config.supabaseUrl, config.supabaseKey);
   // callback 內不可直接呼叫其他 auth 方法,延後一輪執行
   sb.auth.onAuthStateChange((_event, session) => setTimeout(() => showSession(session), 0));

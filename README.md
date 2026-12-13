@@ -1,24 +1,25 @@
 # 維修工單系統
 
-HTML/CSS/JS 前端 + Rust (axum) 後端,工單存在本機 SQLite,登入使用 Supabase Auth。
+純 HTML/CSS/JS,部署在 GitHub Pages;登入與工單資料使用 Supabase。
+
+網址:https://ericyeh-arch.github.io/maintenance-system/
 
 ## Supabase 設定
 
-1. Authentication → Sign In / Providers:啟用 Email,關閉「Allow new users to sign up」。
-2. Authentication → Users → Add user:建立帳號(勾選自動確認)。
-3. 到 Project Settings → API Keys 複製 publishable key(或 anon key)。
+1. SQL Editor:整份執行 `supabase/schema.sql`。
+2. Authentication → Sign In / Providers:啟用 Email,**關閉「Allow new users to sign up」**。
+3. Authentication → Users → Add user:建立帳號(勾選自動確認)。
+4. SQL Editor:把帳號加入名單(Email 用小寫)。不要把真實 Email 寫進這個公開儲存庫。
+   ```sql
+   insert into public.mt_allowed_emails (email) values ('you@example.com');
+   ```
+5. Project Settings → API Keys:把 publishable key 填進 `config.js`。
    **不要使用 secret / service_role key。**
 
-## 啟動 (PowerShell)
+停用帳號:`delete from public.mt_allowed_emails where email = 'you@example.com';`
+
+## 本機預覽
 
 ```powershell
-cd server
-$env:SUPABASE_URL = "https://<專案代碼>.supabase.co"
-$env:SUPABASE_PUBLISHABLE_KEY = "<publishable key>"
-$env:ALLOWED_EMAILS = "you@example.com,other@example.com"
-cargo run
+python -m http.server 3200 --bind 127.0.0.1
 ```
-
-開啟 http://127.0.0.1:3200
-
-`ALLOWED_EMAILS` 是可使用系統的帳號名單,新增使用者時要一併加入並重啟伺服器。
